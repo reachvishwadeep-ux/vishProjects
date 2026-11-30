@@ -14,11 +14,13 @@ class ActiveUploadScreen extends StatefulWidget {
     required this.state,
     required this.photos,
     required this.caseType,
+    this.imagePicker,
   });
 
   final AppState state;
   final List<MatchPhoto> photos;
   final CaseType caseType;
+  final ImagePicker? imagePicker;
 
   @override
   State<ActiveUploadScreen> createState() => _ActiveUploadScreenState();
@@ -62,11 +64,22 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
     if (!_canEdit || remaining <= 0) {
       return;
     }
-    final picked = await ImagePicker().pickMultiImage(
-      imageQuality: 92,
-      maxWidth: 1800,
-      limit: remaining,
-    );
+    final picker = widget.imagePicker ?? ImagePicker();
+    final picked = remaining == 1
+        ? [
+            if (await picker.pickImage(
+              source: ImageSource.gallery,
+              imageQuality: 92,
+              maxWidth: 1800,
+            )
+                case final photo?)
+              photo,
+          ]
+        : await picker.pickMultiImage(
+            imageQuality: 92,
+            maxWidth: 1800,
+            limit: remaining,
+          );
     if (picked.isEmpty || !mounted) {
       return;
     }
@@ -84,7 +97,7 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
     if (!_canEdit) {
       return;
     }
-    final picked = await ImagePicker().pickImage(
+    final picked = await (widget.imagePicker ?? ImagePicker()).pickImage(
       source: ImageSource.gallery,
       imageQuality: 92,
       maxWidth: 1800,
@@ -164,6 +177,8 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
   Widget build(BuildContext context) {
     final complete = _outcome != null;
     final hasError = _error != null;
+    final rejectedPhotoIndex = _rejectedPhotoIndex;
+    final hasPhotoError = rejectedPhotoIndex != null;
     final photoCount = _photos.length;
     final photoLabel = photoCount == 1 ? '1 photo' : '$photoCount photos';
 
@@ -183,6 +198,7 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
             Center(
               child: _StatusChip(
                 error: hasError,
+                photoError: hasPhotoError,
                 complete: complete,
                 searching: _searching,
               ),
@@ -191,11 +207,13 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
             Text(
               complete
                   ? 'Your result is ready'
-                  : hasError
+                  : hasPhotoError
                       ? 'One photo needs attention'
-                      : _searching
-                          ? 'Checking $photoLabel...'
-                          : 'Review selected photos',
+                      : hasError
+                          ? 'Search status unclear'
+                          : _searching
+                              ? 'Checking $photoLabel...'
+                              : 'Review selected photos',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                     fontWeight: FontWeight.w900,
@@ -206,11 +224,14 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
             Text(
               complete
                   ? 'All $photoLabel passed validation and the remote comparison finished successfully.'
-                  : hasError
+                  : hasPhotoError
                       ? _error.toString()
-                      : _searching
-                          ? 'Each photo is being validated before the remote comparison.'
-                          : 'Remove or replace any photo before starting the search.',
+                      : hasError
+                          ? '${_error.toString()}\n\nThe service may have received '
+                              'your photos. Check Cases before submitting them again.'
+                          : _searching
+                              ? 'Each photo is being validated before the remote comparison.'
+                              : 'Remove or replace any photo before starting the search.',
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: brandMuted,
@@ -279,19 +300,25 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
                 icon: const Icon(Icons.arrow_forward_rounded),
                 label: const Text('View result'),
               )
+            else if (hasError && !hasPhotoError)
+              FilledButton.icon(
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.home_outlined),
+                label: const Text('Return to Home'),
+              )
             else
               FilledButton.icon(
                 key: const ValueKey('search-photos-button'),
                 onPressed: _photos.isEmpty ? null : _search,
                 icon: Icon(
-                  hasError ? Icons.refresh_rounded : Icons.search_rounded,
+                  hasPhotoError ? Icons.refresh_rounded : Icons.search_rounded,
                 ),
-                label: Text(hasError ? 'Try again' : 'Search for matches'),
+                label: Text(hasPhotoError ? 'Try again' : 'Search for matches'),
               ),
-            if (hasError && _rejectedPhotoIndex != null) ...[
+            if (hasPhotoError) ...[
               const SizedBox(height: 10),
               Text(
-                'Photo ${_rejectedPhotoIndex! + 1} is highlighted. '
+                'Photo ${rejectedPhotoIndex + 1} is highlighted. '
                 'Remove or replace it, then try again.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(
@@ -323,11 +350,13 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
 class _StatusChip extends StatelessWidget {
   const _StatusChip({
     required this.error,
+    required this.photoError,
     required this.complete,
     required this.searching,
   });
 
   final bool error;
+  final bool photoError;
   final bool complete;
   final bool searching;
 
@@ -351,7 +380,9 @@ class _StatusChip extends StatelessWidget {
                 ? Icons.radar_rounded
                 : Icons.photo_library_outlined;
     final label = error
-        ? 'PHOTO NEEDS ATTENTION'
+        ? photoError
+            ? 'PHOTO NEEDS ATTENTION'
+            : 'SEARCH STATUS UNCLEAR'
         : complete
             ? 'SEARCH COMPLETE'
             : searching

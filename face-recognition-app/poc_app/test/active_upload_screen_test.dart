@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
 import 'package:poc_app/app_state.dart';
 import 'package:poc_app/matching/matcher.dart' as matching;
 import 'package:poc_app/matching/remote_matcher.dart';
@@ -64,6 +65,39 @@ class _RecordingMatcher extends matching.Matcher {
   }
 }
 
+class _FakeImagePicker extends ImagePicker {
+  _FakeImagePicker({this.singlePhoto});
+
+  final XFile? singlePhoto;
+  var singlePickCount = 0;
+  var multiPickCount = 0;
+
+  @override
+  Future<XFile?> pickImage({
+    required ImageSource source,
+    double? maxWidth,
+    double? maxHeight,
+    int? imageQuality,
+    CameraDevice preferredCameraDevice = CameraDevice.rear,
+    bool requestFullMetadata = true,
+  }) async {
+    singlePickCount += 1;
+    return singlePhoto;
+  }
+
+  @override
+  Future<List<XFile>> pickMultiImage({
+    double? maxWidth,
+    double? maxHeight,
+    int? imageQuality,
+    int? limit,
+    bool requestFullMetadata = true,
+  }) async {
+    multiPickCount += 1;
+    return const [];
+  }
+}
+
 void main() {
   late Directory root;
   late _RecordingMatcher matcher;
@@ -83,6 +117,7 @@ void main() {
   Future<void> pumpScreen(
     WidgetTester tester, {
     List<matching.MatchPhoto>? photos,
+    ImagePicker? imagePicker,
   }) async {
     await tester.runAsync(state.initialize);
     await tester.pumpWidget(
@@ -96,6 +131,7 @@ void main() {
                 matching.MatchPhoto(bytes: _jpeg(120), fileName: 'profile.jpg'),
               ],
           caseType: CaseType.missing,
+          imagePicker: imagePicker,
         ),
       ),
     );
@@ -192,5 +228,48 @@ void main() {
       isNull,
     );
     expect(matcher.submissions, isEmpty);
+  });
+
+  testWidgets('does not retry an ambiguous remote failure', (tester) async {
+    matcher.nextError = const RemoteRecognitionException(
+      'The recognition service did not respond in time.',
+    );
+    await pumpScreen(tester);
+
+    final searchButton = find.byKey(const ValueKey('search-photos-button'));
+    await scrollTo(tester, searchButton);
+    await tester.tap(searchButton);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Try again'), findsNothing);
+    expect(find.text('Return to Home'), findsOneWidget);
+    expect(matcher.submissions, hasLength(1));
+  });
+
+  testWidgets('uses the single-photo picker for the fifth photo',
+      (tester) async {
+    final picker = _FakeImagePicker(
+      singlePhoto: XFile.fromData(_jpeg(200), name: 'fifth.jpg'),
+    );
+    await pumpScreen(
+      tester,
+      imagePicker: picker,
+      photos: List.generate(
+        4,
+        (index) => matching.MatchPhoto(
+          bytes: _jpeg(30 + index * 30),
+          fileName: 'photo-${index + 1}.jpg',
+        ),
+      ),
+    );
+
+    final addButton = find.byKey(const ValueKey('add-photos-button'));
+    await scrollTo(tester, addButton);
+    await tester.tap(addButton);
+    await tester.pumpAndSettle();
+
+    expect(picker.singlePickCount, 1);
+    expect(picker.multiPickCount, 0);
+    expect(find.byKey(const ValueKey('add-photos-button')), findsNothing);
   });
 }
