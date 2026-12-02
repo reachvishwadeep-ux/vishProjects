@@ -30,6 +30,7 @@ class Account(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     phone_number: Mapped[str] = mapped_column(String(16), nullable=False, unique=True, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    contact_sharing_consented_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -101,6 +102,9 @@ class AppInstallation(Base):
         DateTime(timezone=True), server_default=func.now(), index=True
     )
     last_authenticated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    push_fid: Mapped[str | None] = mapped_column(String(255), unique=True)
+    push_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    push_fid_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
@@ -152,6 +156,7 @@ class CaseRecord(Base):
     case_type: Mapped[str] = mapped_column(String, nullable=False, index=True)
     subject_label: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False, default="active", index=True)
+    submission_response: Mapped[dict[str, object] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     faces: Mapped[list["CaseFace"]] = relationship(
