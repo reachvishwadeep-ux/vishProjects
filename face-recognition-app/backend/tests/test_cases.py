@@ -544,6 +544,60 @@ def test_submission_id_replays_saved_response_without_creating_duplicate() -> No
     assert response.json() == saved_response
 
 
+def test_submission_replay_removes_deleted_match_details() -> None:
+    submission_id = uuid.uuid4()
+    account_id = uuid.uuid4()
+    deleted_case_id = uuid.uuid4()
+    saved_response = {
+        "case_id": str(submission_id),
+        "case_type": "missing",
+        "subject_label": "Missing person submission",
+        "photo_count": 1,
+        "quality": _quality().model_dump(mode="json"),
+        "qualities": [_quality().model_dump(mode="json")],
+        "match": {
+            "decision": "match",
+            "threshold": 0.42,
+            "results": [
+                {
+                    "case_id": str(deleted_case_id),
+                    "subject_label": "Deleted found-person case",
+                    "score": 0.73,
+                    "image_url": "https://images.example.com/deleted.jpg",
+                    "connection_id": str(uuid.uuid4()),
+                }
+            ],
+        },
+    }
+
+    class FakeDb:
+        def scalar(self, statement: object) -> SimpleNamespace:
+            del statement
+            return SimpleNamespace(submission_response=saved_response)
+
+        def get(self, model: object, record_id: uuid.UUID) -> None:
+            del model
+            assert record_id == deleted_case_id
+            return None
+
+    app = FastAPI()
+    app.include_router(cases.router)
+    app.dependency_overrides[get_db] = FakeDb
+    app.dependency_overrides[require_principal] = lambda: SimpleNamespace(
+        account=SimpleNamespace(id=account_id)
+    )
+
+    response = TestClient(app).post(
+        "/v1/cases",
+        headers={"X-Submission-ID": str(submission_id)},
+        data={"case_type": "missing"},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["match"]["decision"] == "no_match"
+    assert response.json()["match"]["results"] == []
+
+
 def test_submission_groups_multiple_photos_under_one_case(monkeypatch) -> None:
     submitted_case_id = uuid.uuid4()
     authenticated_account_id = uuid.uuid4()

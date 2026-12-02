@@ -23,6 +23,7 @@ from app.case_service import (
     CasePhoto,
     combine_case_search_results,
     create_case_with_faces,
+    decide_case_match,
     delete_case,
     list_case_matches,
     list_owned_cases,
@@ -110,7 +111,22 @@ def submit_case(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="This submission is still being processed. Check Cases shortly.",
                 )
-            return CaseSubmissionResponse.model_validate(existing.submission_response)
+            response = CaseSubmissionResponse.model_validate(existing.submission_response)
+            response.match.results = [
+                candidate
+                for candidate in response.match.results
+                if (
+                    (matched_case := db.get(CaseRecord, candidate.case_id)) is not None
+                    and matched_case.status == "active"
+                )
+            ]
+            response.match.decision = decide_case_match(
+                max(
+                    (candidate.score for candidate in response.match.results),
+                    default=None,
+                )
+            )
+            return response
 
     uploads = ([image] if image is not None else []) + (images or [])
     if not uploads:
