@@ -112,6 +112,7 @@ class AppState extends ChangeNotifier {
   Future<MatchOutcome> comparePhotos(
     List<MatchPhoto> photos, {
     required CaseType caseType,
+    String? submissionId,
   }) async {
     await initialize();
     _matching = true;
@@ -121,11 +122,19 @@ class AppState extends ChangeNotifier {
         photos: photos,
         gallery: _gallery,
         caseType: caseType,
+        submissionId: submissionId,
       );
     } finally {
       _matching = false;
       notifyListeners();
     }
+  }
+
+  Future<List<PhotoValidation>> validatePhotos(
+    List<MatchPhoto> photos,
+  ) async {
+    await initialize();
+    return matcher.validatePhotos(photos);
   }
 
   Future<Uint8List> demoProbe(StoredImage image) async {

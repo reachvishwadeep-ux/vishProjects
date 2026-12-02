@@ -177,6 +177,16 @@ void main() {
     expect(find.text('MATCHED PAIR'), findsOneWidget);
     expect(find.text('YOUR PHOTO'), findsOneWidget);
     expect(find.text('FOUND PHOTO'), findsOneWidget);
+    final imageUrls = tester.widgetList<Image>(find.byType(Image)).map((image) {
+      return (image.image as NetworkImage).url;
+    });
+    expect(
+      imageUrls,
+      unorderedEquals([
+        'https://images.example.com/missing.jpg',
+        'https://images.example.com/found.jpg',
+      ]),
+    );
   });
 
   testWidgets('found case shows its matched missing-photo pair',

@@ -42,6 +42,9 @@ def ensure_runtime_schema() -> None:
                 "WHERE push_fid IS NOT NULL"
             )
         )
+        connection.execute(
+            text("ALTER TABLE case_record " "ADD COLUMN IF NOT EXISTS submission_response json")
+        )
 
 
 def get_db() -> Iterator[Session]:

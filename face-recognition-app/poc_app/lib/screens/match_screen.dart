@@ -8,9 +8,14 @@ import '../theme.dart';
 import 'active_upload_screen.dart';
 
 class MatchScreen extends StatefulWidget {
-  const MatchScreen({super.key, required this.state});
+  const MatchScreen({
+    super.key,
+    required this.state,
+    this.imagePicker,
+  });
 
   final AppState state;
+  final ImagePicker? imagePicker;
 
   @override
   State<MatchScreen> createState() => _MatchScreenState();
@@ -18,67 +23,72 @@ class MatchScreen extends StatefulWidget {
 
 class _MatchScreenState extends State<MatchScreen> {
   CaseType _caseType = CaseType.missing;
+  var _pickingPhotos = false;
 
   AppState get state => widget.state;
   bool get _isLooking => _caseType == CaseType.missing;
 
   Future<void> _pickGallery(BuildContext context) async {
-    final picked = await ImagePicker().pickMultiImage(
-      imageQuality: 92,
-      maxWidth: 1800,
-      limit: 5,
-    );
-    if (picked.isEmpty) {
+    if (_pickingPhotos) {
       return;
     }
-    if (!context.mounted) {
-      return;
+    setState(() => _pickingPhotos = true);
+    try {
+      final picked = await (widget.imagePicker ?? ImagePicker()).pickMultiImage(
+        imageQuality: 92,
+        maxWidth: 1800,
+        limit: 5,
+      );
+      if (picked.isEmpty || !context.mounted) {
+        return;
+      }
+      await _openPicked(context, picked);
+    } finally {
+      if (mounted) {
+        setState(() => _pickingPhotos = false);
+      }
     }
-    await _openPicked(context, picked);
   }
 
   Future<void> _pickCamera(BuildContext context) async {
-    final picked = await ImagePicker().pickImage(
-      source: ImageSource.camera,
-      imageQuality: 92,
-      maxWidth: 1800,
-    );
-    if (picked == null) {
+    if (_pickingPhotos) {
       return;
     }
-    if (!context.mounted) {
-      return;
+    setState(() => _pickingPhotos = true);
+    try {
+      final picked = await (widget.imagePicker ?? ImagePicker()).pickImage(
+        source: ImageSource.camera,
+        imageQuality: 92,
+        maxWidth: 1800,
+      );
+      if (picked == null || !context.mounted) {
+        return;
+      }
+      await _openPicked(context, [picked]);
+    } finally {
+      if (mounted) {
+        setState(() => _pickingPhotos = false);
+      }
     }
-    await _openPicked(context, [picked]);
   }
 
   Future<void> _openPicked(
     BuildContext context,
     List<XFile> picked,
   ) async {
-    final photos = await Future.wait(
-      picked.map(
-        (photo) async => MatchPhoto(
-          bytes: await photo.readAsBytes(),
-          fileName: photo.name,
-        ),
-      ),
-    );
-    if (!context.mounted) {
-      return;
-    }
-    _openActiveUpload(context, photos);
-  }
-
-  void _openActiveUpload(
-    BuildContext context,
-    List<MatchPhoto> photos,
-  ) {
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ActiveUploadScreen(
           state: state,
-          photos: photos,
+          pendingPhotoCount: picked.length,
+          loadPhotos: () => Future.wait(
+            picked.map(
+              (photo) async => MatchPhoto(
+                bytes: await photo.readAsBytes(),
+                fileName: photo.name,
+              ),
+            ),
+          ),
           caseType: _caseType,
         ),
       ),
@@ -253,7 +263,9 @@ class _MatchScreenState extends State<MatchScreen> {
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: GestureDetector(
-                onTap: state.matching ? null : () => _pickGallery(context),
+                onTap: state.matching || _pickingPhotos
+                    ? null
+                    : () => _pickGallery(context),
                 child: CustomPaint(
                   foregroundPainter: const _DashedBorderPainter(),
                   child: Container(
@@ -318,15 +330,21 @@ class _MatchScreenState extends State<MatchScreen> {
           ),
           const SizedBox(height: 14),
           _GradientButton(
-            onPressed: state.matching ? null : () => _pickGallery(context),
+            onPressed: state.matching || _pickingPhotos
+                ? null
+                : () => _pickGallery(context),
             icon: Icons.photo_library_outlined,
-            label: 'Choose up to 5 from Gallery',
+            label: _pickingPhotos
+                ? 'Opening selected photos...'
+                : 'Choose up to 5 from Gallery',
           ),
           const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
-              onPressed: state.matching ? null : () => _pickCamera(context),
+              onPressed: state.matching || _pickingPhotos
+                  ? null
+                  : () => _pickCamera(context),
               icon: const Icon(Icons.camera_alt_outlined, size: 19),
               label: const Text('Take a photo'),
             ),

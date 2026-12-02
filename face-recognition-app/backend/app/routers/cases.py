@@ -36,6 +36,8 @@ from app.models import CaseAccount, CaseRecord
 from app.schemas import (
     CaseMatchesResponse,
     CaseOut,
+    CasePhotoValidationOut,
+    CasePhotoValidationResponse,
     CaseSubmissionResponse,
     CaseType,
     OwnedCaseListResponse,
@@ -53,6 +55,27 @@ def get_cases(
     return list_owned_cases(db, account_id=principal.account.id)
 
 
+@router.post("/validate", response_model=CasePhotoValidationResponse)
+def validate_case_photos(
+    images: list[UploadFile] = File(...),
+    principal: AuthPrincipal = Depends(require_principal),
+) -> CasePhotoValidationResponse:
+    del principal
+    if not images or len(images) > MAX_CASE_PHOTOS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Upload between 1 and {MAX_CASE_PHOTOS} photos for this person.",
+        )
+
+    results = [
+        _validate_photo(upload, photo_index=index) for index, upload in enumerate(images, start=1)
+    ]
+    return CasePhotoValidationResponse(
+        all_ready=all(result.ready for result in results),
+        results=results,
+    )
+
+
 @router.post("", response_model=CaseSubmissionResponse, status_code=status.HTTP_201_CREATED)
 def submit_case(
     image: UploadFile | None = File(default=None),
@@ -65,9 +88,30 @@ def submit_case(
         default=None,
         alias="X-Installation-ID",
     ),
+    submission_id: uuid.UUID | None = Header(
+        default=None,
+        alias="X-Submission-ID",
+    ),
     db: Session = Depends(get_db),
     principal: AuthPrincipal = Depends(require_principal),
 ) -> CaseSubmissionResponse:
+    if submission_id is not None:
+        existing = db.scalar(
+            select(CaseRecord)
+            .join(CaseAccount, CaseAccount.case_id == CaseRecord.id)
+            .where(
+                CaseRecord.id == submission_id,
+                CaseAccount.account_id == principal.account.id,
+            )
+        )
+        if existing is not None:
+            if existing.submission_response is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This submission is still being processed. Check Cases shortly.",
+                )
+            return CaseSubmissionResponse.model_validate(existing.submission_response)
+
     uploads = ([image] if image is not None else []) + (images or [])
     if not uploads:
         raise HTTPException(
@@ -148,13 +192,15 @@ def submit_case(
             )
         )
 
-    case, faces = create_case_with_faces(
-        db,
-        case_type=case_type,
-        subject_label=subject_label,
-        photos=prepared_photos,
-        account_id=principal.account.id,
-    )
+    create_kwargs = {
+        "case_type": case_type,
+        "subject_label": subject_label,
+        "photos": prepared_photos,
+        "account_id": principal.account.id,
+    }
+    if submission_id is not None:
+        create_kwargs["case_id"] = submission_id
+    case, faces = create_case_with_faces(db, **create_kwargs)
     bounded_top_k = min(max(top_k, 1), 20)
     search_results = [
         search_opposite_cases(
@@ -189,7 +235,7 @@ def submit_case(
             installation_id=installation_id,
         )
     qualities = [photo.face.quality for photo in prepared_photos]
-    return CaseSubmissionResponse(
+    response = CaseSubmissionResponse(
         case_id=case.id,
         case_type=case_type,
         subject_label=case.subject_label,
@@ -198,6 +244,54 @@ def submit_case(
         qualities=qualities,
         match=match,
     )
+    if submission_id is not None:
+        case.submission_response = response.model_dump(mode="json")
+        db.commit()
+    return response
+
+
+def _validate_photo(
+    upload: UploadFile,
+    *,
+    photo_index: int,
+) -> CasePhotoValidationOut:
+    try:
+        decoded = decode_image(upload.file.read())
+    except HTTPException:
+        return CasePhotoValidationOut(
+            photo_index=photo_index,
+            ready=False,
+            error=f"Photo {photo_index} is not a valid JPG or PNG image.",
+            reasons=["Choose a JPG or PNG photo and try again."],
+        )
+
+    detected_faces = get_engine().detect_all(decoded)
+    if not detected_faces:
+        return CasePhotoValidationOut(
+            photo_index=photo_index,
+            ready=False,
+            error=f"No clear face was detected in photo {photo_index}.",
+            reasons=[
+                "Use a sharp, well-lit photo with the face unobstructed and facing the camera."
+            ],
+        )
+    if len(detected_faces) > 1:
+        return CasePhotoValidationOut(
+            photo_index=photo_index,
+            ready=False,
+            error=f"Photo {photo_index} contains more than one person.",
+            reasons=["Choose a photo showing only the person for this case."],
+        )
+
+    quality = detected_faces[0].quality
+    if not quality.passed:
+        return CasePhotoValidationOut(
+            photo_index=photo_index,
+            ready=False,
+            error=f"Photo {photo_index} is not clear enough for reliable matching.",
+            reasons=quality.reasons,
+        )
+    return CasePhotoValidationOut(photo_index=photo_index, ready=True)
 
 
 @router.get("/{case_id}", response_model=CaseOut)

@@ -92,11 +92,13 @@ def create_case_with_faces(
     subject_label: str,
     photos: list[CasePhoto],
     account_id: uuid.UUID,
+    case_id: uuid.UUID | None = None,
 ) -> tuple[CaseRecord, list[CaseFace]]:
     if not photos:
         raise ValueError("at least one case photo is required")
 
     case = CaseRecord(
+        id=case_id or uuid.uuid4(),
         case_type=case_type.value,
         subject_label=subject_label.strip() or "Photo submission",
         status="active",

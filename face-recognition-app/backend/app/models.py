@@ -156,6 +156,7 @@ class CaseRecord(Base):
     case_type: Mapped[str] = mapped_column(String, nullable=False, index=True)
     subject_label: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False, default="active", index=True)
+    submission_response: Mapped[dict[str, object] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     faces: Mapped[list["CaseFace"]] = relationship(

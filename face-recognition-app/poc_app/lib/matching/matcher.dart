@@ -12,6 +12,25 @@ class MatchPhoto {
   final String fileName;
 }
 
+class PhotoValidation {
+  const PhotoValidation({
+    required this.photoIndex,
+    required this.ready,
+    this.error,
+    this.reasons = const [],
+  });
+
+  final int photoIndex;
+  final bool ready;
+  final String? error;
+  final List<String> reasons;
+
+  String get guidance => [
+        if (error != null) error!,
+        ...reasons,
+      ].join(' ');
+}
+
 abstract class Matcher {
   const Matcher();
 
@@ -30,6 +49,7 @@ abstract class Matcher {
     required List<StoredImage> gallery,
     required CaseType caseType,
     int topK = 5,
+    String? submissionId,
   }) {
     if (photos.isEmpty) {
       throw ArgumentError.value(photos, 'photos', 'must not be empty');
@@ -42,5 +62,14 @@ abstract class Matcher {
       fileName: photo.fileName,
       topK: topK,
     );
+  }
+
+  Future<List<PhotoValidation>> validatePhotos(
+    List<MatchPhoto> photos,
+  ) async {
+    return [
+      for (var index = 0; index < photos.length; index++)
+        PhotoValidation(photoIndex: index + 1, ready: true),
+    ];
   }
 }

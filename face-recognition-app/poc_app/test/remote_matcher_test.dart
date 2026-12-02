@@ -122,6 +122,10 @@ void main() {
       expect(request.body, contains('name="images"'));
       expect(request.body, contains('filename="front.jpg"'));
       expect(request.body, contains('filename="profile.jpg"'));
+      expect(
+        request.headers['x-submission-id'],
+        '8d2458ca-74a5-48a0-9eca-20750ee89f80',
+      );
       return http.Response(
         jsonEncode({
           'case_id': '79ed0d79-6341-4fee-9155-5942e90c531f',
@@ -165,9 +169,66 @@ void main() {
       ],
       gallery: const [],
       caseType: CaseType.missing,
+      submissionId: '8d2458ca-74a5-48a0-9eca-20750ee89f80',
     );
 
     expect(outcome.decision, Decision.review);
+  });
+
+  test('pre-validates every photo without creating a case', () async {
+    final client = MockClient((request) async {
+      expect(
+        request.url.toString(),
+        'https://api.example.com/v1/cases/validate',
+      );
+      expect(request.body, contains('filename="front.jpg"'));
+      expect(request.body, contains('filename="group.jpg"'));
+      return http.Response(
+        jsonEncode({
+          'all_ready': false,
+          'results': [
+            {
+              'photo_index': 1,
+              'ready': true,
+              'error': null,
+              'reasons': <String>[],
+            },
+            {
+              'photo_index': 2,
+              'ready': false,
+              'error': 'Photo 2 contains more than one person.',
+              'reasons': [
+                'Choose a photo showing only the person for this case.',
+              ],
+            },
+          ],
+        }),
+        200,
+      );
+    });
+    final matcher = RemoteMatcher(
+      baseUrl: 'https://api.example.com',
+      client: client,
+    );
+
+    final results = await matcher.validatePhotos([
+      MatchPhoto(
+        bytes: Uint8List.fromList([1, 2, 3]),
+        fileName: 'front.jpg',
+      ),
+      MatchPhoto(
+        bytes: Uint8List.fromList([4, 5, 6]),
+        fileName: 'group.jpg',
+      ),
+    ]);
+
+    expect(results, hasLength(2));
+    expect(results.first.ready, isTrue);
+    expect(results.last.ready, isFalse);
+    expect(
+      results.last.guidance,
+      contains('Choose a photo showing only the person'),
+    );
   });
 
   test('surfaces the rejected photo position and guidance', () async {

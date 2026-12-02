@@ -47,6 +47,7 @@ class RemoteMatcher extends Matcher {
     required List<StoredImage> gallery,
     required CaseType caseType,
     int topK = 5,
+    String? submissionId,
   }) async {
     if (photos.isEmpty || photos.length > 5) {
       throw const RemoteRecognitionException(
@@ -69,6 +70,9 @@ class RemoteMatcher extends Matcher {
           filename: photo.fileName,
         ),
       );
+    }
+    if (submissionId != null) {
+      request.headers['X-Submission-ID'] = submissionId;
     }
     final accessToken = await tokenProvider?.call();
     if (tokenProvider != null && accessToken == null) {
@@ -128,6 +132,78 @@ class RemoteMatcher extends Matcher {
       duration: stopwatch.elapsed,
       comparisons: results.length,
     );
+  }
+
+  @override
+  Future<List<PhotoValidation>> validatePhotos(
+    List<MatchPhoto> photos,
+  ) async {
+    if (photos.isEmpty || photos.length > 5) {
+      throw const RemoteRecognitionException(
+        'Choose between 1 and 5 photos for this person.',
+      );
+    }
+    final request = http.MultipartRequest(
+      'POST',
+      Uri.parse('$baseUrl/v1/cases/validate'),
+    );
+    for (final photo in photos) {
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'images',
+          photo.bytes,
+          filename: photo.fileName,
+        ),
+      );
+    }
+    await _authorize(request);
+    final streamed = await _client.send(request).timeout(
+          const Duration(seconds: 120),
+          onTimeout: () => throw const RemoteRecognitionException(
+            'Photo checks did not finish in time.',
+          ),
+        );
+    final response = await http.Response.fromStream(streamed);
+    if (response.statusCode == 401) {
+      await onAuthenticationFailure?.call();
+      throw const RemoteRecognitionException(
+        'Your session expired. Sign in again to continue.',
+      );
+    }
+    if (response.statusCode != 200) {
+      throw _recognitionError(response);
+    }
+    final payload = jsonDecode(response.body) as Map<String, Object?>;
+    final results =
+        (payload['results']! as List<Object?>).cast<Map<String, Object?>>();
+    return results
+        .map(
+          (item) => PhotoValidation(
+            photoIndex: (item['photo_index']! as num).toInt(),
+            ready: item['ready']! as bool,
+            error: item['error'] as String?,
+            reasons: ((item['reasons'] as List<Object?>?) ?? const [])
+                .map((reason) => reason.toString())
+                .toList(),
+          ),
+        )
+        .toList();
+  }
+
+  Future<void> _authorize(http.MultipartRequest request) async {
+    final accessToken = await tokenProvider?.call();
+    if (tokenProvider != null && accessToken == null) {
+      throw const RemoteRecognitionException(
+        'Sign in before submitting a photo.',
+      );
+    }
+    if (accessToken != null) {
+      request.headers['Authorization'] = 'Bearer $accessToken';
+    }
+    final installationId = await installationIdProvider?.call();
+    if (installationId != null) {
+      request.headers['X-Installation-ID'] = installationId;
+    }
   }
 
   String _subjectLabel(CaseType caseType) {

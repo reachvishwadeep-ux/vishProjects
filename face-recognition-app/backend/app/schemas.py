@@ -80,6 +80,18 @@ class CaseSubmissionResponse(BaseModel):
     match: CaseSearchResult
 
 
+class CasePhotoValidationOut(BaseModel):
+    photo_index: int
+    ready: bool
+    error: str | None = None
+    reasons: list[str] = []
+
+
+class CasePhotoValidationResponse(BaseModel):
+    all_ready: bool
+    results: list[CasePhotoValidationOut]
+
+
 class CaseOut(BaseModel):
     id: uuid.UUID
     case_type: CaseType

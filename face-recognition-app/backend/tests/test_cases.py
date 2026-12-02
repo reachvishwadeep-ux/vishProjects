@@ -304,10 +304,17 @@ def test_submission_contract_passes_missing_role_to_remote_case_service(
     monkeypatch,
 ) -> None:
     submitted_case_id = uuid.uuid4()
+    submission_id = submitted_case_id
     candidate_case_id = uuid.uuid4()
     connection_id = uuid.uuid4()
     authenticated_account_id = uuid.uuid4()
     captured_case_types: list[CaseType] = []
+    submitted_case = SimpleNamespace(
+        id=submitted_case_id,
+        case_type=CaseType.missing.value,
+        subject_label="Test submission",
+        submission_response=None,
+    )
 
     class FakeEngine:
         def detect_all(self, image: np.ndarray) -> list[DetectedFace]:
@@ -321,6 +328,7 @@ def test_submission_contract_passes_missing_role_to_remote_case_service(
         subject_label: str,
         photos: list[case_service.CasePhoto],
         account_id: uuid.UUID,
+        case_id: uuid.UUID | None = None,
     ) -> tuple[SimpleNamespace, list[SimpleNamespace]]:
         captured_case_types.append(case_type)
         assert db is fake_db
@@ -330,12 +338,9 @@ def test_submission_contract_passes_missing_role_to_remote_case_service(
         assert photos[0].face.det_score == 0.99
         assert photos[0].content_type == "image/jpeg"
         assert account_id == authenticated_account_id
+        assert case_id == submission_id
         return (
-            SimpleNamespace(
-                id=submitted_case_id,
-                case_type=case_type.value,
-                subject_label=subject_label,
-            ),
+            submitted_case,
             [SimpleNamespace(id=uuid.uuid4())],
         )
 
@@ -365,7 +370,17 @@ def test_submission_contract_passes_missing_role_to_remote_case_service(
             ],
         )
 
-    fake_db = object()
+    class FakeDb:
+        commits = 0
+
+        def scalar(self, statement: object) -> None:
+            del statement
+            return None
+
+        def commit(self) -> None:
+            self.commits += 1
+
+    fake_db = FakeDb()
     app = FastAPI()
     app.include_router(cases.router)
     app.dependency_overrides[get_db] = lambda: fake_db
@@ -391,6 +406,7 @@ def test_submission_contract_passes_missing_role_to_remote_case_service(
     _, encoded = cv2.imencode(".jpg", image)
     response = TestClient(app).post(
         "/v1/cases",
+        headers={"X-Submission-ID": str(submission_id)},
         data={
             "case_type": "missing",
             "subject_label": "Test submission",
@@ -405,6 +421,8 @@ def test_submission_contract_passes_missing_role_to_remote_case_service(
     assert response.json()["match"]["results"][0]["case_id"] == str(candidate_case_id)
     assert response.json()["match"]["results"][0]["connection_id"] == str(connection_id)
     assert captured_case_types == [CaseType.missing]
+    assert submitted_case.submission_response == response.json()
+    assert fake_db.commits == 1
 
 
 def test_submission_rejects_multiple_faces(monkeypatch) -> None:
@@ -440,6 +458,90 @@ def test_submission_rejects_multiple_faces(monkeypatch) -> None:
     assert detail["error"] == "Photo 1 contains more than one person."
     assert detail["photo_index"] == 1
     assert detail["reasons"] == ["Choose a photo showing only the person for this case."]
+
+
+def test_photo_prevalidation_reports_every_rejected_photo(monkeypatch) -> None:
+    class FakeEngine:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def detect_all(self, image: np.ndarray) -> list[DetectedFace]:
+            assert image.shape == (16, 16, 3)
+            self.calls += 1
+            if self.calls == 1:
+                return [_detected_face()]
+            return [_detected_face(), _detected_face()]
+
+    app = FastAPI()
+    app.include_router(cases.router)
+    app.dependency_overrides[require_principal] = lambda: SimpleNamespace(
+        account=SimpleNamespace(id=uuid.uuid4())
+    )
+    engine = FakeEngine()
+    monkeypatch.setattr(cases, "get_engine", lambda: engine)
+
+    image = np.zeros((16, 16, 3), dtype=np.uint8)
+    _, encoded = cv2.imencode(".jpg", image)
+    payload = encoded.tobytes()
+    response = TestClient(app).post(
+        "/v1/cases/validate",
+        files=[
+            ("images", ("front.jpg", payload, "image/jpeg")),
+            ("images", ("group.jpg", payload, "image/jpeg")),
+        ],
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["all_ready"] is False
+    assert body["results"][0] == {
+        "photo_index": 1,
+        "ready": True,
+        "error": None,
+        "reasons": [],
+    }
+    assert body["results"][1]["photo_index"] == 2
+    assert body["results"][1]["ready"] is False
+    assert body["results"][1]["error"] == "Photo 2 contains more than one person."
+
+
+def test_submission_id_replays_saved_response_without_creating_duplicate() -> None:
+    submission_id = uuid.uuid4()
+    account_id = uuid.uuid4()
+    saved_response = {
+        "case_id": str(submission_id),
+        "case_type": "missing",
+        "subject_label": "Missing person submission",
+        "photo_count": 1,
+        "quality": _quality().model_dump(mode="json"),
+        "qualities": [_quality().model_dump(mode="json")],
+        "match": {
+            "decision": "no_match",
+            "threshold": 0.42,
+            "results": [],
+        },
+    }
+
+    class FakeDb:
+        def scalar(self, statement: object) -> SimpleNamespace:
+            del statement
+            return SimpleNamespace(submission_response=saved_response)
+
+    app = FastAPI()
+    app.include_router(cases.router)
+    app.dependency_overrides[get_db] = FakeDb
+    app.dependency_overrides[require_principal] = lambda: SimpleNamespace(
+        account=SimpleNamespace(id=account_id)
+    )
+
+    response = TestClient(app).post(
+        "/v1/cases",
+        headers={"X-Submission-ID": str(submission_id)},
+        data={"case_type": "missing"},
+    )
+
+    assert response.status_code == 201
+    assert response.json() == saved_response
 
 
 def test_submission_groups_multiple_photos_under_one_case(monkeypatch) -> None:

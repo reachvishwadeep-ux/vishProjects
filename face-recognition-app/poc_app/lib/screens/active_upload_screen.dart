@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -12,15 +14,22 @@ class ActiveUploadScreen extends StatefulWidget {
   const ActiveUploadScreen({
     super.key,
     required this.state,
-    required this.photos,
+    this.photos = const [],
     required this.caseType,
     this.imagePicker,
-  });
+    this.pendingPhotoCount = 0,
+    this.loadPhotos,
+  }) : assert(
+          loadPhotos == null || pendingPhotoCount > 0,
+          'pendingPhotoCount is required while loading photos',
+        );
 
   final AppState state;
   final List<MatchPhoto> photos;
   final CaseType caseType;
   final ImagePicker? imagePicker;
+  final int pendingPhotoCount;
+  final Future<List<MatchPhoto>> Function()? loadPhotos;
 
   @override
   State<ActiveUploadScreen> createState() => _ActiveUploadScreenState();
@@ -28,11 +37,22 @@ class ActiveUploadScreen extends StatefulWidget {
 
 class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
   late final List<MatchPhoto> _photos;
+  late final String _submissionId;
   MatchOutcome? _outcome;
   Object? _error;
   var _searching = false;
+  var _importing = false;
+  Object? _importError;
+  var _validating = false;
+  Object? _validationError;
+  List<PhotoValidation> _validations = const [];
+  var _validationGeneration = 0;
 
-  bool get _canEdit => !_searching && _outcome == null;
+  bool get _canEdit => !_importing && !_searching && _outcome == null;
+  bool get _allPhotosReady =>
+      _photos.isNotEmpty &&
+      _validations.length == _photos.length &&
+      _validations.every((result) => result.ready);
 
   int? get _rejectedPhotoIndex {
     final error = _error;
@@ -50,6 +70,35 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
   void initState() {
     super.initState();
     _photos = List<MatchPhoto>.of(widget.photos);
+    _submissionId = _randomUuid();
+    if (widget.loadPhotos != null) {
+      _importing = true;
+      _loadInitialPhotos();
+    } else if (_photos.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _validatePhotos());
+    }
+  }
+
+  Future<void> _loadInitialPhotos() async {
+    try {
+      final photos = await widget.loadPhotos!();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _photos.addAll(photos.take(5));
+        _importing = false;
+      });
+      await _validatePhotos();
+    } on Object catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _importError = error;
+        _importing = false;
+      });
+    }
   }
 
   Future<MatchPhoto> _readPhoto(XFile picked) async {
@@ -91,6 +140,7 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
       _photos.addAll(additions);
       _clearError();
     });
+    await _validatePhotos();
   }
 
   Future<void> _replacePhoto(int index) async {
@@ -113,6 +163,7 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
       _photos[index] = replacement;
       _clearError();
     });
+    await _validatePhotos();
   }
 
   void _removePhoto(int index) {
@@ -123,14 +174,50 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
       _photos.removeAt(index);
       _clearError();
     });
+    _validatePhotos();
   }
 
   void _clearError() {
     _error = null;
   }
 
+  Future<void> _validatePhotos() async {
+    final generation = ++_validationGeneration;
+    if (_photos.isEmpty) {
+      setState(() {
+        _validating = false;
+        _validationError = null;
+        _validations = const [];
+      });
+      return;
+    }
+    setState(() {
+      _validating = true;
+      _validationError = null;
+      _validations = const [];
+    });
+    try {
+      final results = await widget.state.validatePhotos(
+        List<MatchPhoto>.unmodifiable(_photos),
+      );
+      if (!mounted || generation != _validationGeneration) {
+        return;
+      }
+      setState(() => _validations = results);
+    } on Object catch (error) {
+      if (!mounted || generation != _validationGeneration) {
+        return;
+      }
+      setState(() => _validationError = error);
+    } finally {
+      if (mounted && generation == _validationGeneration) {
+        setState(() => _validating = false);
+      }
+    }
+  }
+
   Future<void> _search() async {
-    if (_photos.isEmpty || _searching) {
+    if (!_allPhotosReady || _validating || _searching) {
       return;
     }
     setState(() {
@@ -142,6 +229,7 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
       final outcome = await widget.state.comparePhotos(
         List<MatchPhoto>.unmodifiable(_photos),
         caseType: widget.caseType,
+        submissionId: _submissionId,
       );
       if (mounted) {
         setState(() => _outcome = outcome);
@@ -155,6 +243,20 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
         setState(() => _searching = false);
       }
     }
+  }
+
+  String _randomUuid() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    final value =
+        bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+    return '${value.substring(0, 8)}-'
+        '${value.substring(8, 12)}-'
+        '${value.substring(12, 16)}-'
+        '${value.substring(16, 20)}-'
+        '${value.substring(20)}';
   }
 
   void _showResult() {
@@ -179,6 +281,9 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
     final hasError = _error != null;
     final rejectedPhotoIndex = _rejectedPhotoIndex;
     final hasPhotoError = rejectedPhotoIndex != null;
+    final validationIssues =
+        _validations.where((result) => !result.ready).toList();
+    final hasValidationIssues = validationIssues.isNotEmpty;
     final photoCount = _photos.length;
     final photoLabel = photoCount == 1 ? '1 photo' : '$photoCount photos';
 
@@ -197,23 +302,33 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
           children: [
             Center(
               child: _StatusChip(
-                error: hasError,
-                photoError: hasPhotoError,
+                error: hasError || _validationError != null,
+                photoError: hasPhotoError || hasValidationIssues,
                 complete: complete,
-                searching: _searching,
+                searching: _searching || _validating || _importing,
               ),
             ),
             const SizedBox(height: 16),
             Text(
-              complete
-                  ? 'Your result is ready'
-                  : hasPhotoError
-                      ? 'One photo needs attention'
-                      : hasError
-                          ? 'Search status unclear'
-                          : _searching
-                              ? 'Checking $photoLabel...'
-                              : 'Review selected photos',
+              _importing
+                  ? 'Preparing your photos'
+                  : _importError != null
+                      ? 'Photos could not be opened'
+                      : _validating
+                          ? 'Checking your photos'
+                          : _validationError != null
+                              ? 'Photos could not be checked'
+                              : hasValidationIssues
+                                  ? 'Some photos need attention'
+                                  : complete
+                                      ? 'Your result is ready'
+                                      : hasPhotoError
+                                          ? 'One photo needs attention'
+                                          : hasError
+                                              ? 'Search status unclear'
+                                              : _searching
+                                                  ? 'Checking $photoLabel...'
+                                                  : 'Review selected photos',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                     fontWeight: FontWeight.w900,
@@ -222,16 +337,29 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
             ),
             const SizedBox(height: 7),
             Text(
-              complete
-                  ? 'All $photoLabel passed validation and the remote comparison finished successfully.'
-                  : hasPhotoError
-                      ? _error.toString()
-                      : hasError
-                          ? '${_error.toString()}\n\nThe service may have received '
-                              'your photos. Check Cases before submitting them again.'
-                          : _searching
-                              ? 'Each photo is being validated before the remote comparison.'
-                              : 'Remove or replace any photo before starting the search.',
+              _importing
+                  ? 'Loading ${widget.pendingPhotoCount} selected '
+                      '${widget.pendingPhotoCount == 1 ? 'photo' : 'photos'}...'
+                  : _importError != null
+                      ? 'Return to Home and choose the photos again.'
+                      : _validating
+                          ? 'Checking every photo for one clear, usable face.'
+                          : _validationError != null
+                              ? '${_validationError.toString()}\n\n'
+                                  'Check your connection and try the photo check again.'
+                              : hasValidationIssues
+                                  ? 'Remove or replace each highlighted photo. '
+                                      'Search will be available when every photo is ready.'
+                                  : complete
+                                      ? 'All $photoLabel passed validation and the remote comparison finished successfully.'
+                                      : hasPhotoError
+                                          ? _error.toString()
+                                          : hasError
+                                              ? '${_error.toString()}\n\nThe service may have received '
+                                                  'your photos. Check Cases before submitting them again.'
+                                              : _searching
+                                                  ? 'Each photo is being validated before the remote comparison.'
+                                                  : 'Remove or replace any photo before starting the search.',
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: brandMuted,
@@ -240,7 +368,22 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
               ),
             ),
             const SizedBox(height: 18),
-            if (_photos.isEmpty)
+            if (_importing)
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: widget.pendingPhotoCount,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  childAspectRatio: .76,
+                ),
+                itemBuilder: (_, index) => _ImportingPhotoCard(
+                  number: index + 1,
+                ),
+              )
+            else if (_photos.isEmpty && _importError == null)
               _EmptySelection(onAdd: _addPhotos)
             else
               GridView.builder(
@@ -258,13 +401,26 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
                     key: ValueKey('photo-card-$index'),
                     photo: _photos[index],
                     number: index + 1,
-                    rejected: index == _rejectedPhotoIndex,
+                    rejected: index == _rejectedPhotoIndex ||
+                        (_validations.length > index &&
+                            !_validations[index].ready),
+                    validation: _validations.length > index
+                        ? _validations[index]
+                        : null,
+                    validating: _validating,
                     editable: _canEdit,
                     onRemove: () => _removePhoto(index),
                     onReplace: () => _replacePhoto(index),
                   );
                 },
               ),
+            if (validationIssues.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              for (final issue in validationIssues) ...[
+                _PhotoIssueBanner(issue: issue),
+                const SizedBox(height: 8),
+              ],
+            ],
             if (_photos.isNotEmpty && _photos.length < 5 && _canEdit) ...[
               const SizedBox(height: 12),
               OutlinedButton.icon(
@@ -275,7 +431,48 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
               ),
             ],
             const SizedBox(height: 18),
-            if (_searching) ...[
+            if (_importing) ...[
+              const ClipRRect(
+                borderRadius: BorderRadius.all(Radius.circular(20)),
+                child: LinearProgressIndicator(
+                  minHeight: 7,
+                  color: brandPurple,
+                  backgroundColor: brandLavender,
+                ),
+              ),
+            ] else if (_importError != null)
+              FilledButton.icon(
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.arrow_back_rounded),
+                label: const Text('Return to Home'),
+              )
+            else if (_validating) ...[
+              const ClipRRect(
+                borderRadius: BorderRadius.all(Radius.circular(20)),
+                child: LinearProgressIndicator(
+                  minHeight: 7,
+                  color: brandPurple,
+                  backgroundColor: brandLavender,
+                ),
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Checking photo quality and face count',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: brandMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ] else if (_validationError != null)
+              FilledButton.icon(
+                key: const ValueKey('retry-validation-button'),
+                onPressed: _validatePhotos,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Check photos again'),
+              )
+            else if (_searching) ...[
               const ClipRRect(
                 borderRadius: BorderRadius.all(Radius.circular(20)),
                 child: LinearProgressIndicator(
@@ -309,7 +506,7 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
             else
               FilledButton.icon(
                 key: const ValueKey('search-photos-button'),
-                onPressed: _photos.isEmpty ? null : _search,
+                onPressed: _allPhotosReady ? _search : null,
                 icon: Icon(
                   hasPhotoError ? Icons.refresh_rounded : Icons.search_rounded,
                 ),
@@ -330,7 +527,9 @@ class _ActiveUploadScreenState extends State<ActiveUploadScreen> {
             ],
             const SizedBox(height: 14),
             TextButton.icon(
-              onPressed: _searching ? null : () => Navigator.pop(context),
+              onPressed: _searching || _importing
+                  ? null
+                  : () => Navigator.pop(context),
               icon: const Icon(Icons.arrow_back_rounded),
               label: const Text('Choose different photos'),
             ),
@@ -421,6 +620,8 @@ class _EditablePhotoCard extends StatelessWidget {
     required this.photo,
     required this.number,
     required this.rejected,
+    required this.validation,
+    required this.validating,
     required this.editable,
     required this.onRemove,
     required this.onReplace,
@@ -429,6 +630,8 @@ class _EditablePhotoCard extends StatelessWidget {
   final MatchPhoto photo;
   final int number;
   final bool rejected;
+  final PhotoValidation? validation;
+  final bool validating;
   final bool editable;
   final VoidCallback onRemove;
   final VoidCallback onReplace;
@@ -471,6 +674,14 @@ class _EditablePhotoCard extends StatelessWidget {
                         fontWeight: FontWeight.w900,
                       ),
                     ),
+                  ),
+                ),
+                Positioned(
+                  left: 8,
+                  bottom: 8,
+                  child: _PhotoStatusBadge(
+                    validating: validating,
+                    validation: validation,
                   ),
                 ),
                 if (editable)
@@ -523,6 +734,149 @@ class _EditablePhotoCard extends StatelessWidget {
                     child: const Text('Replace'),
                   ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhotoStatusBadge extends StatelessWidget {
+  const _PhotoStatusBadge({
+    required this.validating,
+    required this.validation,
+  });
+
+  final bool validating;
+  final PhotoValidation? validation;
+
+  @override
+  Widget build(BuildContext context) {
+    final ready = validation?.ready;
+    final color = validating || ready == null
+        ? brandPurple
+        : ready
+            ? brandGreen
+            : const Color(0xFFD45757);
+    final label = validating || ready == null
+        ? 'CHECKING'
+        : ready
+            ? 'READY'
+            : 'NEEDS ATTENTION';
+    final icon = validating || ready == null
+        ? Icons.hourglass_top_rounded
+        : ready
+            ? Icons.check_rounded
+            : Icons.error_outline_rounded;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 11, color: Colors.white),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 8,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhotoIssueBanner extends StatelessWidget {
+  const _PhotoIssueBanner({required this.issue});
+
+  final PhotoValidation issue;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: ValueKey('photo-issue-${issue.photoIndex - 1}'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFEDED),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFF4B8B8)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.error_outline_rounded,
+            color: Color(0xFFD45757),
+            size: 20,
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Photo ${issue.photoIndex} needs attention',
+                  style: const TextStyle(
+                    color: Color(0xFF9B3333),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  issue.guidance,
+                  style: const TextStyle(
+                    color: Color(0xFF9B3333),
+                    fontSize: 11,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ImportingPhotoCard extends StatelessWidget {
+  const _ImportingPhotoCard({required this.number});
+
+  final int number;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: ValueKey('importing-photo-${number - 1}'),
+      decoration: BoxDecoration(
+        color: brandSurfaceStrong,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: brandBorder),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const SizedBox(
+            width: 28,
+            height: 28,
+            child: CircularProgressIndicator(strokeWidth: 2.5),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Opening photo $number',
+            style: const TextStyle(
+              color: brandMuted,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
             ),
           ),
         ],
